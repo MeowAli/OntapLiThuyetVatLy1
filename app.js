@@ -159,7 +159,7 @@
       if (p.status === "wrong" && (!h || h.correct)) return false;
       if (p.status === "starred" && !saved.bookmarks.has(q.id)) return false;
       if (kw) {
-        const plain = `${q.q} ${q.o.join(" ")} ${q.e} ${q.tp}`.replace(/<[^>]+>/g, "").toLowerCase();
+        const plain = `${q.q} ${q.o.join(" ")} ${q.e} ${q.tp}`.replace(/<[^>]+>|[$\\{}]/g, "").toLowerCase();
         if (!plain.includes(kw)) return false;
       }
       return true;
@@ -357,6 +357,15 @@
     else if (app.tab === "theory") root.innerHTML = renderTheory();
     else if (app.tab === "bank") root.innerHTML = renderBank();
     bindEvents();
+    if (typeof window.renderMathInElement === "function") {
+      window.renderMathInElement(root, {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "$", right: "$", display: false },
+        ],
+        throwOnError: false,
+      });
+    }
   }
 
   function computeStats() {
@@ -918,7 +927,7 @@
         const th = THEORY[c];
         if (!th) return;
         th.sections.forEach((sec) => {
-          const matchedItems = sec.items.filter((it) => it.replace(/<[^>]+>/g, "").toLowerCase().includes(kw) || sec.h.toLowerCase().includes(kw));
+          const matchedItems = sec.items.filter((it) => it.replace(/<[^>]+>|[$\\{}]/g, "").toLowerCase().includes(kw) || sec.h.toLowerCase().includes(kw));
           if (matchedItems.length > 0) {
             contentHtml += `
               <div class="card theory-section">
@@ -975,7 +984,7 @@
       if (b.ch !== "all" && q.ch !== Number(b.ch)) return false;
       if (b.type !== "all" && q.t !== b.type) return false;
       if (kw) {
-        const plain = `${q.q} ${q.o.join(" ")} ${q.e} ${q.tp}`.replace(/<[^>]+>/g, "").toLowerCase();
+        const plain = `${q.q} ${q.o.join(" ")} ${q.e} ${q.tp}`.replace(/<[^>]+>|[$\\{}]/g, "").toLowerCase();
         if (!plain.includes(kw)) return false;
       }
       return true;
