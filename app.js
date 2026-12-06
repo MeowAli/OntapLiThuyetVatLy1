@@ -93,15 +93,15 @@
   const app = {
     tab: "dashboard", // dashboard | practice | exam | theory | bank
     practice: {
-      chapters: new Set([4, 5, 6, 8]), // mặc định tập trung 4,5,6,8
-      type: "all", // all | lt | dl | tt
+      chapters: new Set(CHAPTERS), // mặc định hiển thị đủ cả 234 câu (Ch.4–8)
+      type: "all", // all | lt | dl | tt | dl_tt
       topic: "all",
-      status: "all", // all | unseen | wrong | starred
+      status: "all", // all | unseen | done | wrong | starred
       search: "",
       shuffled: true,
       list: [],
       idx: 0,
-      sessionAnswers: {}, // qId -> { order: [origIdx...], picked: number | null }
+      sessionAnswers: {}, // qId -> { order: [origIdx...], picked: number | null, revealed?: boolean }
     },
     exam: {
       stage: "setup", // setup | running | result
@@ -143,10 +143,10 @@
     return Array.from(set);
   }
 
-  function rebuildPracticeList(resetIdx = true) {
+  function getPracticeBasePool() {
     const p = app.practice;
     const kw = p.search.trim().toLowerCase();
-    let filtered = Q_LIST.filter((q) => {
+    return Q_LIST.filter((q) => {
       if (p.chapters.size > 0 && !p.chapters.has(q.ch)) return false;
       if (p.type === "dl_tt") {
         if (q.t !== "dl" && q.t !== "tt") return false;
@@ -154,14 +154,22 @@
         return false;
       }
       if (p.topic !== "all" && q.tp !== p.topic) return false;
-      const h = saved.history[q.id];
-      if (p.status === "unseen" && h) return false;
-      if (p.status === "wrong" && (!h || h.correct)) return false;
-      if (p.status === "starred" && !saved.bookmarks.has(q.id)) return false;
       if (kw) {
         const plain = `${q.q} ${q.o.join(" ")} ${q.e} ${q.tp}`.replace(/<[^>]+>|[$\\{}]/g, "").toLowerCase();
         if (!plain.includes(kw)) return false;
       }
+      return true;
+    });
+  }
+
+  function rebuildPracticeList(resetIdx = true) {
+    const p = app.practice;
+    let filtered = getPracticeBasePool().filter((q) => {
+      const h = saved.history[q.id];
+      if (p.status === "unseen" && h) return false;
+      if (p.status === "done" && !h) return false;
+      if (p.status === "wrong" && (!h || h.correct)) return false;
+      if (p.status === "starred" && !saved.bookmarks.has(q.id)) return false;
       return true;
     });
     if (p.shuffled) filtered = shuffle(filtered);
@@ -175,6 +183,7 @@
       app.practice.sessionAnswers[q.id] = {
         order: shuffle([0, 1, 2, 3]),
         picked: null,
+        revealed: false,
       };
     }
     return app.practice.sessionAnswers[q.id];
@@ -483,7 +492,10 @@
         <div class="card stat-card">
           <div class="stat-label">Tiến độ đã làm</div>
           <div class="stat-val">${pctDone}%</div>
-          <div class="stat-sub">${st.done}/${st.total} câu đã luyện</div>
+          <div class="stat-sub">
+            ${st.done}/${st.total} câu đã luyện
+            ${st.done ? `· <a href="#" data-act="go-done" style="color:var(--success);font-weight:700;text-decoration:none;">Xem câu đã làm</a>` : ""}
+          </div>
         </div>
         <div class="card stat-card">
           <div class="stat-label">Độ chính xác</div>
@@ -537,11 +549,21 @@
       .map((x) => `<button class="chip ${p.type === x.id ? "active" : ""}" data-act="p-type" data-val="${x.id}">${x.label}</button>`)
       .join("");
 
+    const basePool = getPracticeBasePool();
+    const stCounts = {
+      all: basePool.length,
+      unseen: basePool.filter((q) => !saved.history[q.id]).length,
+      done: basePool.filter((q) => !!saved.history[q.id]).length,
+      wrong: basePool.filter((q) => saved.history[q.id] && !saved.history[q.id].correct).length,
+      starred: basePool.filter((q) => saved.bookmarks.has(q.id)).length,
+    };
+
     const statusButtons = [
-      { id: "all", label: "Tất cả" },
-      { id: "unseen", label: "Chưa làm" },
-      { id: "wrong", label: "Làm sai" },
-      { id: "starred", label: "⭐ Đã đánh dấu" },
+      { id: "all", label: `Tất cả (${stCounts.all})` },
+      { id: "unseen", label: `Chưa làm (${stCounts.unseen})` },
+      { id: "done", label: `✅ Đã làm (${stCounts.done})` },
+      { id: "wrong", label: `❌ Làm sai (${stCounts.wrong})` },
+      { id: "starred", label: `⭐ Đã đánh dấu (${stCounts.starred})` },
     ]
       .map((x) => `<button class="chip ${p.status === x.id ? "active" : ""}" data-act="p-status" data-val="${x.id}">${x.label}</button>`)
       .join("");
@@ -559,8 +581,10 @@
       const q = p.list[p.idx];
       const entry = getPracticeEntry(q);
       const answered = entry.picked !== null;
+      const shown = answered || entry.revealed;
       const correctShuffledIdx = entry.order.indexOf(0);
       const isCorrect = answered && entry.picked === correctShuffledIdx;
+      const hist = saved.history[q.id];
       const isStarred = saved.bookmarks.has(q.id);
       const tm = TYPE_META[q.t];
       const cm = CH_META[q.ch];
@@ -568,39 +592,56 @@
       const optsHtml = entry.order
         .map((origIdx, showIdx) => {
           let cls = "";
-          if (answered) {
+          if (shown) {
             if (showIdx === correctShuffledIdx) cls = "correct";
-            else if (showIdx === entry.picked) cls = "wrong";
+            else if (answered && showIdx === entry.picked) cls = "wrong";
           }
           return `
-            <button class="opt-btn ${cls}" data-act="p-pick" data-idx="${showIdx}" ${answered ? "disabled" : ""}>
+            <button class="opt-btn ${cls}" data-act="p-pick" data-idx="${showIdx}" ${shown ? "disabled" : ""}>
               <span class="opt-key">${LETTERS[showIdx]}</span>
               <span>${q.o[origIdx]}</span>
             </button>`;
         })
         .join("");
 
-      const explainHtml = answered
-        ? `<div class="explain-box ${isCorrect ? "ok" : "err"}">
-            <div class="explain-title">${isCorrect ? "✅ Chính xác!" : `❌ Chưa đúng — Đáp án đúng là ${LETTERS[correctShuffledIdx]}`}</div>
+      const explainHtml = shown
+        ? `<div class="explain-box ${answered ? (isCorrect ? "ok" : "err") : "ok"}">
+            <div class="explain-title">${
+              answered
+                ? isCorrect
+                  ? "✅ Chính xác!"
+                  : `❌ Chưa đúng — Đáp án đúng là ${LETTERS[correctShuffledIdx]}`
+                : `💡 Đáp án đúng là ${LETTERS[correctShuffledIdx]}`
+            }</div>
             <div>${q.e}</div>
           </div>`
         : "";
 
+      let listDone = 0;
+      let listOk = 0;
       const palHtml = p.list
         .map((item, i) => {
           const e = p.sessionAnswers[item.id];
+          const h = saved.history[item.id];
           let cls = i === p.idx ? "current" : "";
           if (e && e.picked !== null) {
-            cls += e.order[e.picked] === 0 ? " ans-ok" : " ans-err";
+            listDone++;
+            const ok = e.order[e.picked] === 0;
+            if (ok) listOk++;
+            cls += ok ? " ans-ok" : " ans-err";
+          } else if (h) {
+            listDone++;
+            if (h.correct) listOk++;
+            cls += h.correct ? " ans-ok" : " ans-err";
           }
           if (saved.bookmarks.has(item.id)) cls += " flagged";
           return `<button class="pal-item ${cls}" data-act="p-jump" data-idx="${i}">${i + 1}</button>`;
         })
         .join("");
 
-      const sessionDone = Object.values(p.sessionAnswers).filter((x) => x.picked !== null).length;
-      const sessionOk = Object.values(p.sessionAnswers).filter((x) => x.picked !== null && x.order[x.picked] === 0).length;
+      const histBadge = !answered && hist
+        ? `<span class="badge ${hist.correct ? "badge-ok" : "badge-err"}">${hist.correct ? "✓ Đã làm (Đúng)" : "✗ Đã làm (Sai)"}</span>`
+        : "";
 
       bodyHtml = `
         <div class="practice-layout">
@@ -610,6 +651,7 @@
                 <span class="badge badge-ch">${cm.name}${cm.reduced ? " (Giảm tải)" : ""}</span>
                 <span class="badge ${tm.badge}">${tm.short}</span>
                 <span class="badge badge-ch">${escapeHtml(q.tp)}</span>
+                ${histBadge}
               </div>
               <div style="display:flex;align-items:center;gap:8px;">
                 <span class="muted" style="font-size:0.85rem;font-weight:700;">Câu ${p.idx + 1}/${p.list.length}</span>
@@ -629,19 +671,20 @@
                 <button class="btn btn-primary" data-act="p-next" ${p.idx >= p.list.length - 1 ? "disabled" : ""}>Câu tiếp →</button>
               </div>
               <div style="display:flex;gap:8px;">
-                ${answered ? `<button class="btn btn-sm" data-act="p-retry-q">Làm lại câu này</button>` : ""}
+                ${!shown ? `<button class="btn btn-sm" data-act="p-reveal-q">👁 Xem đáp án</button>` : `<button class="btn btn-sm" data-act="p-retry-q">Làm lại câu này</button>`}
                 <button class="btn btn-sm" data-act="p-reshuffle">🔀 Trộn lại danh sách</button>
               </div>
             </div>
           </div>
 
           <aside class="card palette-card">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
               <strong style="font-size:0.95rem;">Bảng câu hỏi (${p.list.length})</strong>
-              <span class="muted" style="font-size:0.8rem;">${sessionOk}/${sessionDone} đúng</span>
+              <span class="muted" style="font-size:0.8rem;">${listDone}/${p.list.length} đã làm · ${listOk} đúng</span>
             </div>
             <div class="palette-grid">${palHtml}</div>
             <div class="kbd-hint">
+              Màu ô: <b style="color:var(--success);">Xanh</b> = Đúng · <b style="color:var(--danger);">Đỏ</b> = Sai · Chấm vàng = ⭐ Đã lưu.<br/>
               Phím tắt: <b>A–D</b> hoặc <b>1–4</b> chọn đáp án · <b>← / →</b> chuyển câu · <b>S</b> đánh dấu sao.
             </div>
           </aside>
@@ -1080,6 +1123,7 @@
           app.theory.search = "";
           return setTab("theory");
         }
+        if (act === "go-done") return startPracticePreset({ chapters: CHAPTERS, status: "done" });
         if (act === "go-wrong") return startPracticePreset({ chapters: CHAPTERS, status: "wrong" });
         if (act === "go-starred") return startPracticePreset({ chapters: CHAPTERS, status: "starred" });
 
@@ -1118,7 +1162,7 @@
           return render();
         }
         if (act === "p-reset-filter") {
-          app.practice.chapters = new Set([4, 5, 6, 8]);
+          app.practice.chapters = new Set(CHAPTERS);
           app.practice.type = "all";
           app.practice.topic = "all";
           app.practice.status = "all";
@@ -1150,6 +1194,12 @@
         }
         if (act === "p-star") {
           toggleBookmark(el.dataset.id);
+          return render();
+        }
+        if (act === "p-reveal-q") {
+          const q = app.practice.list[app.practice.idx];
+          const entry = getPracticeEntry(q);
+          entry.revealed = true;
           return render();
         }
         if (act === "p-retry-q") {
